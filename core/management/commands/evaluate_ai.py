@@ -97,7 +97,8 @@ class Command(BaseCommand):
 
         log("==================================================")
         log("PHILANTHRO HEAVEN — AI EVALUATION REPORT")
-        log("==================================================\n")
+        log("==================================================")
+        log("NOTE: the 145 labelled requests were used to choose the current defaults, so these numbers are in-sample, not an independent test.\n")
 
         # --------------------------------------------------
         # PART 1: DUPLICATE DETECTION EVALUATION

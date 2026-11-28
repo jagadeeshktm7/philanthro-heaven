@@ -1,6 +1,7 @@
 ==================================================
 PHILANTHRO HEAVEN — AI EVALUATION REPORT
 ==================================================
+NOTE: the 145 labelled requests were used to choose the current defaults, so these numbers are in-sample, not an independent test.
 
 1. DUPLICATE DETECTION (Rows used: 145)
    TP: 10 | FP: 7 | FN: 5 | TN: 123
@@ -19,25 +20,25 @@ PHILANTHRO HEAVEN — AI EVALUATION REPORT
    Actual 1     5              5             
 
 3. PRIORITY EVALUATION (Rows used: 145)
-   System Accuracy: 0.5103 | Macro F1: 0.5226
+   System Accuracy: 0.7379 | Macro F1: 0.7421
    Per-Class Metrics:
-     - Critical : Precision=0.5517, Recall=0.8000, F1=0.6531
-     - High     : Precision=0.3077, Recall=0.3404, F1=0.3232
-     - Normal   : Precision=0.6562, Recall=0.5385, F1=0.5915
+     - Critical : Precision=0.7407, Recall=1.0000, F1=0.8511
+     - High     : Precision=0.6757, Recall=0.5319, F1=0.5952
+     - Normal   : Precision=0.7654, Recall=0.7949, F1=0.7799
 
    3x3 Confusion Matrix (Rows = True, Columns = System):
                Pred Critical   Pred High      Pred Normal
-   Actual Critical  16             4              0             
-   Actual High      9              16             22            
-   Actual Normal    4              32             42            
+   Actual Critical  20             0              0             
+   Actual High      3              25             19            
+   Actual Normal    4              12             62            
 
    Baselines:
      (a) Always Predict Normal : Accuracy = 0.5379, Macro F1 = 0.2332
      (b) Urgency Field Only    : Accuracy = 0.6483, Macro F1 = 0.6400
 
 4. MATCHING EVALUATION (Rows used: 48)
-   System Top-1 Accuracy: 0.5208 (25/48)
-   System Top-3 Accuracy: 0.8958 (43/48)
+   System Top-1 Accuracy: 0.8542 (41/48)
+   System Top-3 Accuracy: 1.0000 (48/48)
    Baselines (Top-1 Accuracy):
      (a) Nearest NGO (All Verified)          : 0.3125 (15/48)
      (b) Nearest NGO (Matching Category Causes): 0.8750 (42/48)

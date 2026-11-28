@@ -15,23 +15,25 @@ IGNORE_PHRASES = [
     "dental", "minor surgery"
 ]
 
-# Weights for matching algorithm
+# Weights for matching algorithm (chosen by 2-fold tuning, Nov 2026; Phase-1 values were category 0.35, urgency 0.25, proximity 0.25, trust 0.15)
 WEIGHTS = {
-    'category': 0.35,
-    'urgency': 0.25,
-    'proximity': 0.25,
-    'trust': 0.15
+    'category': 0.05,
+    'urgency': 0.15,
+    'proximity': 0.55,
+    'trust': 0.25
 }
 
 # Default parameters used when params=None
 DEFAULT_PARAMS = {
+    # Priority parameters (chosen by 2-fold tuning, Nov 2026; Phase-1 values were critical_bonus 0.4, critical_threshold 0.7, high_threshold 0.4)
     'urgency_high': 0.5,
     'urgency_medium': 0.25,
     'urgency_low': 0.0,
-    'critical_bonus': 0.4,
+    'critical_bonus': 0.2,
     'healthcare_bonus': 0.1,
-    'critical_threshold': 0.7,
-    'high_threshold': 0.4,
+    'critical_threshold': 0.6,
+    'high_threshold': 0.3,
+    # Match weights (chosen by 2-fold tuning, Nov 2026; Phase-1 values were category 0.35, urgency 0.25, proximity 0.25, trust 0.15)
     'category': WEIGHTS['category'],
     'urgency': WEIGHTS['urgency'],
     'proximity': WEIGHTS['proximity'],

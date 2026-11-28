@@ -4,7 +4,7 @@ from core.ai_engine import haversine_km, calculate_priority, check_duplicate, ge
 from core.models import HelpRequest, NGOProfile
 from core.cities import CITIES
 from core.management.commands.evaluate_ai import calculate_binary_metrics, calculate_multiclass_metrics
-from core.management.commands.tune_ai import find_edge_params, compute_effective_ranking_weights
+from core.management.commands.tune_ai import find_edge_params, compute_effective_ranking_weights, PHASE1_DEFAULTS
 
 User = get_user_model()
 
@@ -125,16 +125,16 @@ class AIEngineTestCase(TestCase):
         self.assertIn('Normal', class_metrics)
 
     def test_ignore_phrases_rule(self):
-        # "post-surgery" and "dental surgery" / "minor surgery" must NOT get the +0.4 critical bonus
+        # "post-surgery" and "dental surgery" / "minor surgery" must NOT get the +0.2 critical bonus
         score_post, label_post = calculate_priority(
             "Post-surgery recovery care",
             "Patient discharged after surgery needs healthy meals.",
             "Healthcare",
             "medium"
         )
-        # 0.25 (medium) + 0.1 (Healthcare) = 0.35 -> Normal (no +0.4 bonus)
+        # 0.25 (medium) + 0.1 (Healthcare) = 0.35 -> High under new defaults (high_threshold=0.3, no +0.2 bonus)
         self.assertAlmostEqual(score_post, 0.35)
-        self.assertEqual(label_post, "Normal")
+        self.assertEqual(label_post, "High")
 
         score_dental, label_dental = calculate_priority(
             "Dental surgery financial aid",
@@ -142,20 +142,20 @@ class AIEngineTestCase(TestCase):
             "Healthcare",
             "low"
         )
-        # 0.0 (low) + 0.1 (Healthcare) = 0.1 -> Normal (no +0.4 bonus)
+        # 0.0 (low) + 0.1 (Healthcare) = 0.1 -> Normal (no +0.2 bonus)
         self.assertAlmostEqual(score_dental, 0.1)
         self.assertEqual(label_dental, "Normal")
 
-        # Real critical word outside ignore phrases still gets +0.4 bonus
+        # Real critical word outside ignore phrases still gets +0.2 bonus under new defaults
         score_icu, label_icu = calculate_priority(
             "Post surgery complication",
             "Patient moved to ICU and needs emergency care.",
             "Healthcare",
             "medium"
         )
-        # 0.25 + 0.4 + 0.1 = 0.75 -> Critical
-        self.assertAlmostEqual(score_icu, 0.75)
-        self.assertEqual(label_icu, "Critical")
+        # 0.25 + 0.2 + 0.1 = 0.55 -> High (new critical_threshold is 0.6)
+        self.assertAlmostEqual(score_icu, 0.55)
+        self.assertEqual(label_icu, "High")
 
     def test_params_argument(self):
         # Test calculate_priority with custom params
@@ -238,3 +238,18 @@ class AIEngineTestCase(TestCase):
         eff = compute_effective_ranking_weights(cand_weights)
         self.assertAlmostEqual(eff['category'] + eff['proximity'] + eff['trust'], 1.0, places=4)
         self.assertAlmostEqual(eff['proximity'], round(0.55 / 0.85, 4))
+
+    def test_new_defaults_vs_phase1_defaults(self):
+        # With no params, calculate_priority uses the new defaults (critical_bonus=0.2, critical_threshold=0.6)
+        new_score, new_label = calculate_priority(
+            "Emergency ICU care", "Patient needs ICU support.", "Healthcare", "medium"
+        )
+        self.assertAlmostEqual(new_score, 0.55)
+        self.assertEqual(new_label, "High")
+
+        # Passing PHASE1_DEFAULTS gives the old Phase-1 behavior (critical_bonus=0.4, critical_threshold=0.7)
+        old_score, old_label = calculate_priority(
+            "Emergency ICU care", "Patient needs ICU support.", "Healthcare", "medium", params=PHASE1_DEFAULTS
+        )
+        self.assertAlmostEqual(old_score, 0.75)
+        self.assertEqual(old_label, "Critical")

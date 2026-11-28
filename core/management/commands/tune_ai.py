@@ -25,6 +25,21 @@ CANDIDATE_MATCH_WEIGHTS = {
     'trust': 0.25,
 }
 
+# Phase-1 default values (old values before adopting tuned defaults)
+PHASE1_DEFAULTS = {
+    'urgency_high': 0.5,
+    'urgency_medium': 0.25,
+    'urgency_low': 0.0,
+    'critical_bonus': 0.4,
+    'healthcare_bonus': 0.1,
+    'critical_threshold': 0.7,
+    'high_threshold': 0.4,
+    'category': 0.35,
+    'urgency': 0.25,
+    'proximity': 0.25,
+    'trust': 0.15,
+}
+
 def evaluate_priority_rows(rows, params=None):
     """Run calculate_priority on a list of (row, HelpRequest) pairs and return accuracy, macro_f1, class_metrics."""
     y_true = []
@@ -157,8 +172,8 @@ def tune_priority_fold(tune_rows, test_rows):
                         best_tune_acc = acc
                         best_params = candidate_params
 
-    def_tune_acc, def_tune_f1, _, _ = evaluate_priority_rows(tune_rows, params=None)
-    def_test_acc, def_test_f1, _, _ = evaluate_priority_rows(test_rows, params=None)
+    def_tune_acc, def_tune_f1, _, _ = evaluate_priority_rows(tune_rows, params=PHASE1_DEFAULTS)
+    def_test_acc, def_test_f1, _, _ = evaluate_priority_rows(test_rows, params=PHASE1_DEFAULTS)
     best_test_acc, best_test_f1, _, _ = evaluate_priority_rows(test_rows, params=best_params)
     base_test_acc, base_test_f1 = evaluate_priority_baseline(test_rows)
     edge_params = find_edge_params(best_params, PRIORITY_GRID)
@@ -202,8 +217,8 @@ def tune_matching_fold(tune_rows, test_rows, candidate_ngos_map):
                         best_tune_top3 = top3_acc
                         best_params = w_params
 
-    def_tune_t1, def_tune_t3, _, _ = evaluate_matching_rows(tune_rows, candidate_ngos_map, params=None)
-    def_test_t1, def_test_t3, def_t1_hits, def_t3_hits = evaluate_matching_rows(test_rows, candidate_ngos_map, params=None)
+    def_tune_t1, def_tune_t3, _, _ = evaluate_matching_rows(tune_rows, candidate_ngos_map, params=PHASE1_DEFAULTS)
+    def_test_t1, def_test_t3, def_t1_hits, def_t3_hits = evaluate_matching_rows(test_rows, candidate_ngos_map, params=PHASE1_DEFAULTS)
     best_test_t1, best_test_t3, best_t1_hits, best_t3_hits = evaluate_matching_rows(test_rows, candidate_ngos_map, params=best_params)
     base_test_t1, base_hits = evaluate_matching_baseline(test_rows, candidate_ngos_map)
     effective_weights = compute_effective_ranking_weights(best_params)
@@ -306,7 +321,8 @@ class Command(BaseCommand):
 
         log("==================================================")
         log("PHILANTHRO HEAVEN — AI 2-FOLD TUNING & TEST REPORT")
-        log("==================================================\n")
+        log("==================================================")
+        log("NOTE: 'Default' rows below use PHASE1_DEFAULTS (the old Phase-1 values) so this report shows before and after.\n")
 
         # --------------------------------------------------
         # PART 1: PRIORITY TUNING (2 FOLDS)
@@ -372,9 +388,9 @@ class Command(BaseCommand):
         # --------------------------------------------------
         log(f"2. MATCHING TUNING (Total: {len(match_pairs)} | Half A: {len(match_half_a)} | Half B: {len(match_half_b)})\n")
 
-        default_eff = compute_effective_ranking_weights(DEFAULT_PARAMS)
-        log(f"Default Weights: category={DEFAULT_PARAMS['category']}, urgency={DEFAULT_PARAMS['urgency']}, "
-            f"proximity={DEFAULT_PARAMS['proximity']}, trust={DEFAULT_PARAMS['trust']}")
+        default_eff = compute_effective_ranking_weights(PHASE1_DEFAULTS)
+        log(f"Default Weights (Phase-1): category={PHASE1_DEFAULTS['category']}, urgency={PHASE1_DEFAULTS['urgency']}, "
+            f"proximity={PHASE1_DEFAULTS['proximity']}, trust={PHASE1_DEFAULTS['trust']}")
         log(f"Default Effective Ranking Weights (category + proximity + trust = 1.0):")
         log(f"  category:  {default_eff['category']:.4f} ({default_eff['category']*100:.1f}%)")
         log(f"  proximity: {default_eff['proximity']:.4f} ({default_eff['proximity']*100:.1f}%)")
@@ -443,9 +459,9 @@ class Command(BaseCommand):
             log(f"  proximity: {cand_eff['proximity']:.4f} ({cand_eff['proximity']*100:.1f}%)")
             log(f"  trust:     {cand_eff['trust']:.4f} ({cand_eff['trust']*100:.1f}%)\n")
 
-            def_a_t1, def_a_t3, _, _ = evaluate_matching_rows(match_half_a, candidate_ngos_map, params=None)
-            def_b_t1, def_b_t3, _, _ = evaluate_matching_rows(match_half_b, candidate_ngos_map, params=None)
-            def_all_t1, def_all_t3, def_all_h1, def_all_h3 = evaluate_matching_rows(match_pairs, candidate_ngos_map, params=None)
+            def_a_t1, def_a_t3, _, _ = evaluate_matching_rows(match_half_a, candidate_ngos_map, params=PHASE1_DEFAULTS)
+            def_b_t1, def_b_t3, _, _ = evaluate_matching_rows(match_half_b, candidate_ngos_map, params=PHASE1_DEFAULTS)
+            def_all_t1, def_all_t3, def_all_h1, def_all_h3 = evaluate_matching_rows(match_pairs, candidate_ngos_map, params=PHASE1_DEFAULTS)
 
             cand_a_t1, cand_a_t3, _, _ = evaluate_matching_rows(match_half_a, candidate_ngos_map, params=CANDIDATE_MATCH_WEIGHTS)
             cand_b_t1, cand_b_t3, _, _ = evaluate_matching_rows(match_half_b, candidate_ngos_map, params=CANDIDATE_MATCH_WEIGHTS)
@@ -468,7 +484,7 @@ class Command(BaseCommand):
                 f"Baseline: {base_all_h1}/{n_all} Top-1\n")
 
         log("==================================================")
-        log("2-FOLD TUNING COMPLETE (ai_engine.py defaults unchanged)")
+        log("2-FOLD TUNING COMPLETE (Default rows use PHASE1_DEFAULTS)")
         log("==================================================")
 
         report_path = os.path.join(dataset_dir, 'tuning_report.txt')

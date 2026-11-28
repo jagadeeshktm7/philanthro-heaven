@@ -1,0 +1,83 @@
+==================================================
+PHILANTHRO HEAVEN — AI 2-FOLD TUNING & TEST REPORT
+==================================================
+
+1. PRIORITY TUNING (Total: 145 | Half A: 72 | Half B: 73)
+
+--- Priority Fold 1 (Tune on Half A, Test on Half B) ---
+Best values: urgency_high=0.4, critical_bonus=0.1, critical_threshold=0.5, high_threshold=0.2
+Edge check: YES - at grid edge: urgency_high=0.4 (min), critical_threshold=0.5 (min), high_threshold=0.2 (min)
+Tuning Result: Default Acc=0.5833, Macro F1=0.5635 | Best Tuned Acc=0.7361, Macro F1=0.7630
+Test Result:   Default Acc=0.5616, Macro F1=0.5928
+               Best Tuned Acc=0.6986, Macro F1=0.7247
+               Baseline (Urgency) Acc=0.6575, Macro F1=0.6532
+
+--- Priority Fold 2 (Tune on Half B, Test on Half A) ---
+Best values: urgency_high=0.4, critical_bonus=0.1, critical_threshold=0.5, high_threshold=0.3
+Edge check: YES - at grid edge: urgency_high=0.4 (min), critical_threshold=0.5 (min)
+Tuning Result: Default Acc=0.5616, Macro F1=0.5928 | Best Tuned Acc=0.7397, Macro F1=0.7462
+Test Result:   Default Acc=0.5833, Macro F1=0.5635
+               Best Tuned Acc=0.7361, Macro F1=0.7375
+               Baseline (Urgency) Acc=0.6389, Macro F1=0.6206
+
+--- Priority: Average Test Results Across 2 Folds ---
+Configuration             Average Test Accuracy    Average Test Macro F1   
+-------------------------------------------------------------------------
+Default Params            0.5725                   0.5782                  
+Best Tuned Params         0.7174                   0.7311                  
+Baseline (Urgency Only)   0.6482                   0.6369                  
+
+2. MATCHING TUNING (Total: 48 | Half A: 24 | Half B: 24)
+
+Default Weights: category=0.35, urgency=0.25, proximity=0.25, trust=0.15
+Default Effective Ranking Weights (category + proximity + trust = 1.0):
+  category:  0.4667 (46.7%)
+  proximity: 0.3333 (33.3%)
+  trust:     0.2000 (20.0%)
+
+--- Matching Fold 1 (Tune on Half A, Test on Half B) ---
+Best values: category=0.05, urgency=0.4, proximity=0.4, trust=0.15
+Effective Ranking Weights (category + proximity + trust = 1.0):
+  category:  0.0833 (8.3%)
+  proximity: 0.6667 (66.7%)
+  trust:     0.2500 (25.0%)
+Tuning Result: Default Top-1=0.5417, Top-3=0.8750 | Best Tuned Top-1=0.7917, Top-3=1.0000
+Test Result:   Default Top-1=0.5000, Top-3=0.9167 (12/24)
+               Best Tuned Top-1=1.0000, Top-3=1.0000 (24/24)
+               Baseline (Nearest in Cat.) Top-1=0.9167 (22/24)
+
+--- Matching Fold 2 (Tune on Half B, Test on Half A) ---
+Best values: category=0.05, urgency=0.05, proximity=0.55, trust=0.35
+Effective Ranking Weights (category + proximity + trust = 1.0):
+  category:  0.0526 (5.3%)
+  proximity: 0.5789 (57.9%)
+  trust:     0.3684 (36.8%)
+Tuning Result: Default Top-1=0.5000, Top-3=0.9167 | Best Tuned Top-1=1.0000, Top-3=1.0000
+Test Result:   Default Top-1=0.5417, Top-3=0.8750 (13/24)
+               Best Tuned Top-1=0.7083, Top-3=0.9583 (17/24)
+               Baseline (Nearest in Cat.) Top-1=0.8333 (20/24)
+
+--- Matching: Average Test Results Across 2 Folds ---
+Configuration                Average Test Top-1     Average Test Top-3    
+------------------------------------------------------------------------
+Default Weights              0.5208                 0.8958                
+Best Tuned Weights           0.8542                 0.9792                
+Baseline (Nearest in Cat.)   0.8750                 N/A                   
+
+--- Matching: Fixed Candidate Weight Set Evaluation ---
+Candidate Weights: category=0.05, urgency=0.15, proximity=0.55, trust=0.25
+Effective Ranking Weights (category + proximity + trust = 1.0, because urgency is the same for every NGO of one request):
+  category:  0.0588 (5.9%)
+  proximity: 0.6471 (64.7%)
+  trust:     0.2941 (29.4%)
+
+Configuration                Half A Top-1   Half A Top-3   Half B Top-1   Half B Top-3   All 48 Top-1   All 48 Top-3  
+----------------------------------------------------------------------------------------------------------------
+Default Weights              0.5417         0.8750         0.5000         0.9167         0.5208         0.8958        
+Candidate Weights            0.7083         1.0000         1.0000         1.0000         0.8542         1.0000        
+Baseline (Nearest in Cat.)   0.8333         N/A            0.9167         N/A            0.8750         N/A           
+All 48 hits -> Default: 25/48 Top-1, 43/48 Top-3 | Candidate: 41/48 Top-1, 48/48 Top-3 | Baseline: 42/48 Top-1
+
+==================================================
+2-FOLD TUNING COMPLETE (ai_engine.py defaults unchanged)
+==================================================
