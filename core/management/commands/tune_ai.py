@@ -9,6 +9,22 @@ from core.management.commands.evaluate_ai import calculate_multiclass_metrics
 
 CLASSES = ['Critical', 'High', 'Normal']
 
+# Priority grid values for 2-fold search
+PRIORITY_GRID = {
+    'urgency_high': [0.4, 0.5, 0.6],
+    'critical_bonus': [0.0, 0.1, 0.2, 0.3],
+    'critical_threshold': [0.5, 0.6, 0.7, 0.8],
+    'high_threshold': [0.2, 0.3, 0.4, 0.5],
+}
+
+# Fixed candidate weights for matching evaluation
+CANDIDATE_MATCH_WEIGHTS = {
+    'category': 0.05,
+    'urgency': 0.15,
+    'proximity': 0.55,
+    'trust': 0.25,
+}
+
 def evaluate_priority_rows(rows, params=None):
     """Run calculate_priority on a list of (row, HelpRequest) pairs and return accuracy, macro_f1, class_metrics."""
     y_true = []
@@ -21,6 +37,21 @@ def evaluate_priority_rows(rows, params=None):
         y_pred.append(pred_label)
     acc, macro_f1, cm, class_metrics = calculate_multiclass_metrics(y_true, y_pred, CLASSES)
     return acc, macro_f1, cm, class_metrics
+
+def evaluate_priority_baseline(rows):
+    """Urgency field baseline: high=Critical, medium=High, low=Normal."""
+    y_true = [row['true_priority'].strip() for row, _ in rows]
+    y_pred = []
+    for row, req in rows:
+        u = req.urgency.strip().lower()
+        if u == 'high':
+            y_pred.append('Critical')
+        elif u == 'medium':
+            y_pred.append('High')
+        else:
+            y_pred.append('Normal')
+    acc, macro_f1, _, _ = calculate_multiclass_metrics(y_true, y_pred, CLASSES)
+    return acc, macro_f1
 
 def evaluate_matching_rows(rows, candidate_ngos_map, params=None):
     """Run match_score on a list of (row, HelpRequest) pairs and return top1_acc, top3_acc, top1_hits, top3_hits."""
@@ -53,8 +84,150 @@ def evaluate_matching_rows(rows, candidate_ngos_map, params=None):
 
     return top1_hits / total, top3_hits / total, top1_hits, top3_hits
 
+def evaluate_matching_baseline(rows, candidate_ngos_map):
+    """Nearest NGO among candidate NGOs that support the category."""
+    total = len(rows)
+    if total == 0:
+        return 0.0, 0
+    hits = 0
+    for row, req in rows:
+        true_ngo = row['true_best_ngo'].strip().lower()
+        candidates = candidate_ngos_map.get(req.id, [])
+        if candidates:
+            nearest = min(
+                candidates,
+                key=lambda ngo: haversine_km(req.latitude, req.longitude, ngo.latitude, ngo.longitude)
+            )
+            if nearest.ngo_name.strip().lower() == true_ngo:
+                hits += 1
+    return hits / total, hits
+
+def compute_effective_ranking_weights(params):
+    """Compute effective ranking weights for matching: category, proximity, and trust scaled to sum to 1.0."""
+    c = params.get('category', DEFAULT_PARAMS['category'])
+    p = params.get('proximity', DEFAULT_PARAMS['proximity'])
+    t = params.get('trust', DEFAULT_PARAMS['trust'])
+    total = c + p + t
+    if total > 0:
+        return {
+            'category': round(c / total, 4),
+            'proximity': round(p / total, 4),
+            'trust': round(t / total, 4),
+        }
+    return {'category': 0.0, 'proximity': 0.0, 'trust': 0.0}
+
+def find_edge_params(best_params, param_grid):
+    """Check if any best parameter value sits at the min or max edge of its grid."""
+    edge_list = []
+    for name in param_grid:
+        grid_vals = param_grid[name]
+        best_val = best_params[name]
+        if best_val == grid_vals[0]:
+            edge_list.append(f"{name}={best_val} (min)")
+        elif best_val == grid_vals[-1]:
+            edge_list.append(f"{name}={best_val} (max)")
+    return edge_list
+
+def tune_priority_fold(tune_rows, test_rows):
+    """Perform grid search on tune_rows and evaluate default, best tuned, and baseline on test_rows."""
+    urgency_high_vals = PRIORITY_GRID['urgency_high']
+    critical_bonus_vals = PRIORITY_GRID['critical_bonus']
+    critical_thresh_vals = PRIORITY_GRID['critical_threshold']
+    high_thresh_vals = PRIORITY_GRID['high_threshold']
+
+    best_params = None
+    best_tune_f1 = -1.0
+    best_tune_acc = -1.0
+
+    for u_high in urgency_high_vals:
+        for c_bonus in critical_bonus_vals:
+            for c_thresh in critical_thresh_vals:
+                for h_thresh in high_thresh_vals:
+                    if h_thresh >= c_thresh:
+                        continue
+                    candidate_params = {
+                        'urgency_high': u_high,
+                        'critical_bonus': c_bonus,
+                        'critical_threshold': c_thresh,
+                        'high_threshold': h_thresh,
+                    }
+                    acc, macro_f1, _, _ = evaluate_priority_rows(tune_rows, params=candidate_params)
+                    if (macro_f1 > best_tune_f1) or (macro_f1 == best_tune_f1 and acc > best_tune_acc):
+                        best_tune_f1 = macro_f1
+                        best_tune_acc = acc
+                        best_params = candidate_params
+
+    def_tune_acc, def_tune_f1, _, _ = evaluate_priority_rows(tune_rows, params=None)
+    def_test_acc, def_test_f1, _, _ = evaluate_priority_rows(test_rows, params=None)
+    best_test_acc, best_test_f1, _, _ = evaluate_priority_rows(test_rows, params=best_params)
+    base_test_acc, base_test_f1 = evaluate_priority_baseline(test_rows)
+    edge_params = find_edge_params(best_params, PRIORITY_GRID)
+
+    return {
+        'best_params': best_params,
+        'edge_params': edge_params,
+        'def_tune_acc': def_tune_acc,
+        'def_tune_f1': def_tune_f1,
+        'best_tune_acc': best_tune_acc,
+        'best_tune_f1': best_tune_f1,
+        'def_test_acc': def_test_acc,
+        'def_test_f1': def_test_f1,
+        'best_test_acc': best_test_acc,
+        'best_test_f1': best_test_f1,
+        'base_test_acc': base_test_acc,
+        'base_test_f1': base_test_f1,
+    }
+
+def tune_matching_fold(tune_rows, test_rows, candidate_ngos_map):
+    """Perform grid search on tune_rows and evaluate default, best tuned, and baseline on test_rows."""
+    best_params = None
+    best_tune_top1 = -1.0
+    best_tune_top3 = -1.0
+
+    # Weights from 0.05 to 0.60 in steps of 0.05, summing to 1.00 (20 steps of 0.05)
+    for c_step in range(1, 13):
+        for u_step in range(1, 13):
+            for p_step in range(1, 13):
+                t_step = 20 - c_step - u_step - p_step
+                if 1 <= t_step <= 12:
+                    w_params = {
+                        'category': round(c_step * 0.05, 2),
+                        'urgency': round(u_step * 0.05, 2),
+                        'proximity': round(p_step * 0.05, 2),
+                        'trust': round(t_step * 0.05, 2),
+                    }
+                    top1_acc, top3_acc, _, _ = evaluate_matching_rows(tune_rows, candidate_ngos_map, params=w_params)
+                    if (top1_acc > best_tune_top1) or (top1_acc == best_tune_top1 and top3_acc > best_tune_top3):
+                        best_tune_top1 = top1_acc
+                        best_tune_top3 = top3_acc
+                        best_params = w_params
+
+    def_tune_t1, def_tune_t3, _, _ = evaluate_matching_rows(tune_rows, candidate_ngos_map, params=None)
+    def_test_t1, def_test_t3, def_t1_hits, def_t3_hits = evaluate_matching_rows(test_rows, candidate_ngos_map, params=None)
+    best_test_t1, best_test_t3, best_t1_hits, best_t3_hits = evaluate_matching_rows(test_rows, candidate_ngos_map, params=best_params)
+    base_test_t1, base_hits = evaluate_matching_baseline(test_rows, candidate_ngos_map)
+    effective_weights = compute_effective_ranking_weights(best_params)
+
+    return {
+        'best_params': best_params,
+        'effective_weights': effective_weights,
+        'def_tune_t1': def_tune_t1,
+        'def_tune_t3': def_tune_t3,
+        'best_tune_t1': best_tune_top1,
+        'best_tune_t3': best_tune_top3,
+        'def_test_t1': def_test_t1,
+        'def_test_t3': def_test_t3,
+        'best_test_t1': best_test_t1,
+        'best_test_t3': best_test_t3,
+        'base_test_t1': base_test_t1,
+        'def_t1_hits': def_t1_hits,
+        'best_t1_hits': best_t1_hits,
+        'base_hits': base_hits,
+        'test_count': len(test_rows),
+    }
+
 class Command(BaseCommand):
-    help = 'Tune priority and matching parameters on a tuning split and evaluate on a held-out test split.'
+    help = 'Run 2-fold cross-validation (tune A / test B and tune B / test A) for priority and matching.'
 
     def handle(self, *args, **options):
         dataset_dir = os.path.join(settings.BASE_DIR, 'dataset')
@@ -73,11 +246,9 @@ class Command(BaseCommand):
             for row in reader:
                 csv_rows.append(row)
 
-        # Fetch HelpRequests from DB matching CSV ids
         requests_by_id = {req.id: req for req in HelpRequest.objects.all()}
         verified_ngos = list(NGOProfile.objects.filter(is_verified=True))
 
-        # Build paired lists for priority and matching
         prio_pairs = []
         match_pairs = []
         missing_ids = 0
@@ -102,20 +273,20 @@ class Command(BaseCommand):
                 f"Warning: {missing_ids} CSV rows did not match any HelpRequest id in the database."
             ))
 
-        # Split labelled rows 50/50 into TUNING and TEST halves with random.seed(42)
+        # Split 50/50 into Half A and Half B with random.seed(42)
         random.seed(42)
         random.shuffle(prio_pairs)
         prio_mid = len(prio_pairs) // 2
-        prio_tune = prio_pairs[:prio_mid]
-        prio_test = prio_pairs[prio_mid:]
+        prio_half_a = prio_pairs[:prio_mid]
+        prio_half_b = prio_pairs[prio_mid:]
 
         random.seed(42)
         random.shuffle(match_pairs)
         match_mid = len(match_pairs) // 2
-        match_tune = match_pairs[:match_mid]
-        match_test = match_pairs[match_mid:]
+        match_half_a = match_pairs[:match_mid]
+        match_half_b = match_pairs[match_mid:]
 
-        # Precompute eligible NGOs per request (same rule as get_top_matches)
+        # Precompute candidate NGOs per request
         candidate_ngos_map = {}
         for _, req in match_pairs:
             matching_ngos = []
@@ -134,147 +305,170 @@ class Command(BaseCommand):
             report_lines.append(msg)
 
         log("==================================================")
-        log("PHILANTHRO HEAVEN — AI TUNING & TEST REPORT")
+        log("PHILANTHRO HEAVEN — AI 2-FOLD TUNING & TEST REPORT")
         log("==================================================\n")
 
         # --------------------------------------------------
-        # PART 1: PRIORITY TUNING
+        # PART 1: PRIORITY TUNING (2 FOLDS)
         # --------------------------------------------------
-        log(f"1. PRIORITY TUNING (Total labelled: {len(prio_pairs)} | Tuning half: {len(prio_tune)} | Test half: {len(prio_test)})")
-        if not prio_tune or not prio_test:
+        log(f"1. PRIORITY TUNING (Total: {len(prio_pairs)} | Half A: {len(prio_half_a)} | Half B: {len(prio_half_b)})\n")
+
+        if not prio_half_a or not prio_half_b:
             log("   Not enough priority labels to tune and test.\n")
+            prio_res_1 = None
+            prio_res_2 = None
         else:
-            # Grid values
-            urgency_high_vals = [0.3, 0.4, 0.5]
-            critical_bonus_vals = [0.2, 0.3, 0.4]
-            critical_thresh_vals = [0.6, 0.7, 0.8]
-            high_thresh_vals = [0.3, 0.4, 0.5]
+            # Fold 1: Tune on A, Test on B
+            prio_res_1 = tune_priority_fold(prio_half_a, prio_half_b)
+            p1_params = prio_res_1['best_params']
+            p1_edges = prio_res_1['edge_params']
+            log("--- Priority Fold 1 (Tune on Half A, Test on Half B) ---")
+            log(f"Best values: urgency_high={p1_params['urgency_high']}, critical_bonus={p1_params['critical_bonus']}, "
+                f"critical_threshold={p1_params['critical_threshold']}, high_threshold={p1_params['high_threshold']}")
+            if p1_edges:
+                log(f"Edge check: YES - at grid edge: {', '.join(p1_edges)}")
+            else:
+                log("Edge check: NO - all best values are strictly inside the grid.")
+            log(f"Tuning Result: Default Acc={prio_res_1['def_tune_acc']:.4f}, Macro F1={prio_res_1['def_tune_f1']:.4f} | "
+                f"Best Tuned Acc={prio_res_1['best_tune_acc']:.4f}, Macro F1={prio_res_1['best_tune_f1']:.4f}")
+            log(f"Test Result:   Default Acc={prio_res_1['def_test_acc']:.4f}, Macro F1={prio_res_1['def_test_f1']:.4f}")
+            log(f"               Best Tuned Acc={prio_res_1['best_test_acc']:.4f}, Macro F1={prio_res_1['best_test_f1']:.4f}")
+            log(f"               Baseline (Urgency) Acc={prio_res_1['base_test_acc']:.4f}, Macro F1={prio_res_1['base_test_f1']:.4f}\n")
 
-            best_prio_params = None
-            best_prio_tune_f1 = -1.0
-            best_prio_tune_acc = -1.0
+            # Fold 2: Swapped fold (Tune on B, Test on A)
+            prio_res_2 = tune_priority_fold(prio_half_b, prio_half_a)
+            p2_params = prio_res_2['best_params']
+            p2_edges = prio_res_2['edge_params']
+            log("--- Priority Fold 2 (Tune on Half B, Test on Half A) ---")
+            log(f"Best values: urgency_high={p2_params['urgency_high']}, critical_bonus={p2_params['critical_bonus']}, "
+                f"critical_threshold={p2_params['critical_threshold']}, high_threshold={p2_params['high_threshold']}")
+            if p2_edges:
+                log(f"Edge check: YES - at grid edge: {', '.join(p2_edges)}")
+            else:
+                log("Edge check: NO - all best values are strictly inside the grid.")
+            log(f"Tuning Result: Default Acc={prio_res_2['def_tune_acc']:.4f}, Macro F1={prio_res_2['def_tune_f1']:.4f} | "
+                f"Best Tuned Acc={prio_res_2['best_tune_acc']:.4f}, Macro F1={prio_res_2['best_tune_f1']:.4f}")
+            log(f"Test Result:   Default Acc={prio_res_2['def_test_acc']:.4f}, Macro F1={prio_res_2['def_test_f1']:.4f}")
+            log(f"               Best Tuned Acc={prio_res_2['best_test_acc']:.4f}, Macro F1={prio_res_2['best_test_f1']:.4f}")
+            log(f"               Baseline (Urgency) Acc={prio_res_2['base_test_acc']:.4f}, Macro F1={prio_res_2['base_test_f1']:.4f}\n")
 
-            for u_high in urgency_high_vals:
-                for c_bonus in critical_bonus_vals:
-                    for c_thresh in critical_thresh_vals:
-                        for h_thresh in high_thresh_vals:
-                            if h_thresh >= c_thresh:
-                                continue
-                            candidate_params = {
-                                'urgency_high': u_high,
-                                'critical_bonus': c_bonus,
-                                'critical_threshold': c_thresh,
-                                'high_threshold': h_thresh,
-                            }
-                            acc, macro_f1, _, _ = evaluate_priority_rows(prio_tune, params=candidate_params)
-                            if (macro_f1 > best_prio_tune_f1) or (macro_f1 == best_prio_tune_f1 and acc > best_prio_tune_acc):
-                                best_prio_tune_f1 = macro_f1
-                                best_prio_tune_acc = acc
-                                best_prio_params = candidate_params
+            # Average Test Result across the two folds
+            avg_prio_def_acc = (prio_res_1['def_test_acc'] + prio_res_2['def_test_acc']) / 2.0
+            avg_prio_def_f1 = (prio_res_1['def_test_f1'] + prio_res_2['def_test_f1']) / 2.0
+            avg_prio_best_acc = (prio_res_1['best_test_acc'] + prio_res_2['best_test_acc']) / 2.0
+            avg_prio_best_f1 = (prio_res_1['best_test_f1'] + prio_res_2['best_test_f1']) / 2.0
+            avg_prio_base_acc = (prio_res_1['base_test_acc'] + prio_res_2['base_test_acc']) / 2.0
+            avg_prio_base_f1 = (prio_res_1['base_test_f1'] + prio_res_2['base_test_f1']) / 2.0
 
-            # Evaluate default vs best on both tuning and test halves
-            def_tune_acc, def_tune_f1, _, _ = evaluate_priority_rows(prio_tune, params=None)
-            def_test_acc, def_test_f1, _, def_test_cm = evaluate_priority_rows(prio_test, params=None)
-            best_test_acc, best_test_f1, _, best_test_cm = evaluate_priority_rows(prio_test, params=best_prio_params)
-
-            # Baseline on test half: urgency field only (high=Critical, medium=High, low=Normal)
-            urg_true = [row['true_priority'].strip() for row, _ in prio_test]
-            urg_pred = []
-            for row, req in prio_test:
-                u = req.urgency.strip().lower()
-                if u == 'high':
-                    urg_pred.append('Critical')
-                elif u == 'medium':
-                    urg_pred.append('High')
-                else:
-                    urg_pred.append('Normal')
-            base_urg_acc, base_urg_f1, _, _ = calculate_multiclass_metrics(urg_true, urg_pred, CLASSES)
-
-            log(f"   Default Params: urgency_high={DEFAULT_PARAMS['urgency_high']}, critical_bonus={DEFAULT_PARAMS['critical_bonus']}, "
-                f"critical_threshold={DEFAULT_PARAMS['critical_threshold']}, high_threshold={DEFAULT_PARAMS['high_threshold']}")
-            log(f"   Best Params   : urgency_high={best_prio_params['urgency_high']}, critical_bonus={best_prio_params['critical_bonus']}, "
-                f"critical_threshold={best_prio_params['critical_threshold']}, high_threshold={best_prio_params['high_threshold']}\n")
-
-            log(f"   {'Split':<12} {'Config':<22} {'Accuracy':<12} {'Macro F1':<12}")
-            log(f"   {'-'*58}")
-            log(f"   {'Tuning':<12} {'Default':<22} {def_tune_acc:<12.4f} {def_tune_f1:<12.4f}")
-            log(f"   {'Tuning':<12} {'Best Tuned':<22} {best_prio_tune_acc:<12.4f} {best_prio_tune_f1:<12.4f}")
-            log(f"   {'Test':<12} {'Default':<22} {def_test_acc:<12.4f} {def_test_f1:<12.4f}")
-            log(f"   {'Test':<12} {'Best Tuned':<22} {best_test_acc:<12.4f} {best_test_f1:<12.4f}")
-            log(f"   {'Test':<12} {'Baseline (Urgency)':<22} {base_urg_acc:<12.4f} {base_urg_f1:<12.4f}\n")
-
-            log("   Test-Half Per-Class F1 (Default -> Best Tuned):")
-            for c in CLASSES:
-                log(f"     - {c:<9}: {def_test_cm[c]['f1']:.4f} -> {best_test_cm[c]['f1']:.4f}")
-            log("")
+            log("--- Priority: Average Test Results Across 2 Folds ---")
+            log(f"{'Configuration':<25} {'Average Test Accuracy':<24} {'Average Test Macro F1':<24}")
+            log(f"{'-'*73}")
+            log(f"{'Default Params':<25} {avg_prio_def_acc:<24.4f} {avg_prio_def_f1:<24.4f}")
+            log(f"{'Best Tuned Params':<25} {avg_prio_best_acc:<24.4f} {avg_prio_best_f1:<24.4f}")
+            log(f"{'Baseline (Urgency Only)':<25} {avg_prio_base_acc:<24.4f} {avg_prio_base_f1:<24.4f}\n")
 
         # --------------------------------------------------
-        # PART 2: MATCHING WEIGHTS TUNING
+        # PART 2: MATCHING TUNING (2 FOLDS)
         # --------------------------------------------------
-        log(f"2. MATCHING TUNING (Total labelled: {len(match_pairs)} | Tuning half: {len(match_tune)} | Test half: {len(match_test)})")
-        if not match_tune or not match_test:
+        log(f"2. MATCHING TUNING (Total: {len(match_pairs)} | Half A: {len(match_half_a)} | Half B: {len(match_half_b)})\n")
+
+        default_eff = compute_effective_ranking_weights(DEFAULT_PARAMS)
+        log(f"Default Weights: category={DEFAULT_PARAMS['category']}, urgency={DEFAULT_PARAMS['urgency']}, "
+            f"proximity={DEFAULT_PARAMS['proximity']}, trust={DEFAULT_PARAMS['trust']}")
+        log(f"Default Effective Ranking Weights (category + proximity + trust = 1.0):")
+        log(f"  category:  {default_eff['category']:.4f} ({default_eff['category']*100:.1f}%)")
+        log(f"  proximity: {default_eff['proximity']:.4f} ({default_eff['proximity']*100:.1f}%)")
+        log(f"  trust:     {default_eff['trust']:.4f} ({default_eff['trust']*100:.1f}%)\n")
+
+        if not match_half_a or not match_half_b:
             log("   Not enough NGO labels to tune and test.\n")
         else:
-            best_match_params = None
-            best_match_tune_top1 = -1.0
-            best_match_tune_top3 = -1.0
-            combos_tried = 0
+            # Fold 1: Tune on A, Test on B
+            match_res_1 = tune_matching_fold(match_half_a, match_half_b, candidate_ngos_map)
+            m1_params = match_res_1['best_params']
+            m1_eff = match_res_1['effective_weights']
+            log("--- Matching Fold 1 (Tune on Half A, Test on Half B) ---")
+            log(f"Best values: category={m1_params['category']}, urgency={m1_params['urgency']}, "
+                f"proximity={m1_params['proximity']}, trust={m1_params['trust']}")
+            log(f"Effective Ranking Weights (category + proximity + trust = 1.0):")
+            log(f"  category:  {m1_eff['category']:.4f} ({m1_eff['category']*100:.1f}%)")
+            log(f"  proximity: {m1_eff['proximity']:.4f} ({m1_eff['proximity']*100:.1f}%)")
+            log(f"  trust:     {m1_eff['trust']:.4f} ({m1_eff['trust']*100:.1f}%)")
+            log(f"Tuning Result: Default Top-1={match_res_1['def_tune_t1']:.4f}, Top-3={match_res_1['def_tune_t3']:.4f} | "
+                f"Best Tuned Top-1={match_res_1['best_tune_t1']:.4f}, Top-3={match_res_1['best_tune_t3']:.4f}")
+            log(f"Test Result:   Default Top-1={match_res_1['def_test_t1']:.4f}, Top-3={match_res_1['def_test_t3']:.4f} ({match_res_1['def_t1_hits']}/{match_res_1['test_count']})")
+            log(f"               Best Tuned Top-1={match_res_1['best_test_t1']:.4f}, Top-3={match_res_1['best_test_t3']:.4f} ({match_res_1['best_t1_hits']}/{match_res_1['test_count']})")
+            log(f"               Baseline (Nearest in Cat.) Top-1={match_res_1['base_test_t1']:.4f} ({match_res_1['base_hits']}/{match_res_1['test_count']})\n")
 
-            # Each weight from 0.05 (1*0.05) to 0.60 (12*0.05), summing to 1.00 (20*0.05)
-            for c_step in range(1, 13):
-                for u_step in range(1, 13):
-                    for p_step in range(1, 13):
-                        t_step = 20 - c_step - u_step - p_step
-                        if 1 <= t_step <= 12:
-                            combos_tried += 1
-                            w_params = {
-                                'category': round(c_step * 0.05, 2),
-                                'urgency': round(u_step * 0.05, 2),
-                                'proximity': round(p_step * 0.05, 2),
-                                'trust': round(t_step * 0.05, 2),
-                            }
-                            top1_acc, top3_acc, _, _ = evaluate_matching_rows(match_tune, candidate_ngos_map, params=w_params)
-                            if (top1_acc > best_match_tune_top1) or (top1_acc == best_match_tune_top1 and top3_acc > best_match_tune_top3):
-                                best_match_tune_top1 = top1_acc
-                                best_match_tune_top3 = top3_acc
-                                best_match_params = w_params
+            # Fold 2: Swapped fold (Tune on B, Test on A)
+            match_res_2 = tune_matching_fold(match_half_b, match_half_a, candidate_ngos_map)
+            m2_params = match_res_2['best_params']
+            m2_eff = match_res_2['effective_weights']
+            log("--- Matching Fold 2 (Tune on Half B, Test on Half A) ---")
+            log(f"Best values: category={m2_params['category']}, urgency={m2_params['urgency']}, "
+                f"proximity={m2_params['proximity']}, trust={m2_params['trust']}")
+            log(f"Effective Ranking Weights (category + proximity + trust = 1.0):")
+            log(f"  category:  {m2_eff['category']:.4f} ({m2_eff['category']*100:.1f}%)")
+            log(f"  proximity: {m2_eff['proximity']:.4f} ({m2_eff['proximity']*100:.1f}%)")
+            log(f"  trust:     {m2_eff['trust']:.4f} ({m2_eff['trust']*100:.1f}%)")
+            log(f"Tuning Result: Default Top-1={match_res_2['def_tune_t1']:.4f}, Top-3={match_res_2['def_tune_t3']:.4f} | "
+                f"Best Tuned Top-1={match_res_2['best_tune_t1']:.4f}, Top-3={match_res_2['best_tune_t3']:.4f}")
+            log(f"Test Result:   Default Top-1={match_res_2['def_test_t1']:.4f}, Top-3={match_res_2['def_test_t3']:.4f} ({match_res_2['def_t1_hits']}/{match_res_2['test_count']})")
+            log(f"               Best Tuned Top-1={match_res_2['best_test_t1']:.4f}, Top-3={match_res_2['best_test_t3']:.4f} ({match_res_2['best_t1_hits']}/{match_res_2['test_count']})")
+            log(f"               Baseline (Nearest in Cat.) Top-1={match_res_2['base_test_t1']:.4f} ({match_res_2['base_hits']}/{match_res_2['test_count']})\n")
 
-            def_tune_t1, def_tune_t3, _, _ = evaluate_matching_rows(match_tune, candidate_ngos_map, params=None)
-            def_test_t1, def_test_t3, def_t1_hits, def_t3_hits = evaluate_matching_rows(match_test, candidate_ngos_map, params=None)
-            best_test_t1, best_test_t3, best_t1_hits, best_t3_hits = evaluate_matching_rows(match_test, candidate_ngos_map, params=best_match_params)
+            # Average Test Result across the two folds
+            avg_match_def_t1 = (match_res_1['def_test_t1'] + match_res_2['def_test_t1']) / 2.0
+            avg_match_def_t3 = (match_res_1['def_test_t3'] + match_res_2['def_test_t3']) / 2.0
+            avg_match_best_t1 = (match_res_1['best_test_t1'] + match_res_2['best_test_t1']) / 2.0
+            avg_match_best_t3 = (match_res_1['best_test_t3'] + match_res_2['best_test_t3']) / 2.0
+            avg_match_base_t1 = (match_res_1['base_test_t1'] + match_res_2['base_test_t1']) / 2.0
 
-            # Baseline on test half: nearest NGO that supports the request category
-            base_hits = 0
-            for row, req in match_test:
-                true_ngo = row['true_best_ngo'].strip().lower()
-                candidates = candidate_ngos_map.get(req.id, [])
-                if candidates:
-                    nearest = min(
-                        candidates,
-                        key=lambda ngo: haversine_km(req.latitude, req.longitude, ngo.latitude, ngo.longitude)
-                    )
-                    if nearest.ngo_name.strip().lower() == true_ngo:
-                        base_hits += 1
-            base_test_t1 = base_hits / len(match_test)
+            log("--- Matching: Average Test Results Across 2 Folds ---")
+            log(f"{'Configuration':<28} {'Average Test Top-1':<22} {'Average Test Top-3':<22}")
+            log(f"{'-'*72}")
+            log(f"{'Default Weights':<28} {avg_match_def_t1:<22.4f} {avg_match_def_t3:<22.4f}")
+            log(f"{'Best Tuned Weights':<28} {avg_match_best_t1:<22.4f} {avg_match_best_t3:<22.4f}")
+            log(f"{'Baseline (Nearest in Cat.)':<28} {avg_match_base_t1:<22.4f} {'N/A':<22}\n")
 
-            log(f"   Weight combinations tested: {combos_tried}")
-            log(f"   Default Weights: category={DEFAULT_PARAMS['category']}, urgency={DEFAULT_PARAMS['urgency']}, "
-                f"proximity={DEFAULT_PARAMS['proximity']}, trust={DEFAULT_PARAMS['trust']}")
-            log(f"   Best Weights   : category={best_match_params['category']}, urgency={best_match_params['urgency']}, "
-                f"proximity={best_match_params['proximity']}, trust={best_match_params['trust']}\n")
+            # Fixed candidate weight set evaluation
+            cand_eff = compute_effective_ranking_weights(CANDIDATE_MATCH_WEIGHTS)
+            log("--- Matching: Fixed Candidate Weight Set Evaluation ---")
+            log(f"Candidate Weights: category={CANDIDATE_MATCH_WEIGHTS['category']}, "
+                f"urgency={CANDIDATE_MATCH_WEIGHTS['urgency']}, "
+                f"proximity={CANDIDATE_MATCH_WEIGHTS['proximity']}, "
+                f"trust={CANDIDATE_MATCH_WEIGHTS['trust']}")
+            log("Effective Ranking Weights (category + proximity + trust = 1.0, because urgency is the same for every NGO of one request):")
+            log(f"  category:  {cand_eff['category']:.4f} ({cand_eff['category']*100:.1f}%)")
+            log(f"  proximity: {cand_eff['proximity']:.4f} ({cand_eff['proximity']*100:.1f}%)")
+            log(f"  trust:     {cand_eff['trust']:.4f} ({cand_eff['trust']*100:.1f}%)\n")
 
-            log(f"   {'Split':<12} {'Config':<28} {'Top-1 Acc':<14} {'Top-3 Acc':<14}")
-            log(f"   {'-'*68}")
-            log(f"   {'Tuning':<12} {'Default':<28} {def_tune_t1:<14.4f} {def_tune_t3:<14.4f}")
-            log(f"   {'Tuning':<12} {'Best Tuned':<28} {best_match_tune_top1:<14.4f} {best_match_tune_top3:<14.4f}")
-            log(f"   {'Test':<12} {'Default':<28} {def_test_t1:<14.4f} {def_test_t3:<14.4f}")
-            log(f"   {'Test':<12} {'Best Tuned':<28} {best_test_t1:<14.4f} {best_test_t3:<14.4f}")
-            log(f"   {'Test':<12} {'Baseline (Nearest in Cat.)':<28} {base_test_t1:<14.4f} {'N/A':<14}\n")
-            log(f"   Test-Half Top-1 Hits: Default={def_t1_hits}/{len(match_test)}, Best Tuned={best_t1_hits}/{len(match_test)}, Baseline={base_hits}/{len(match_test)}")
-            log(f"   Test-Half Top-3 Hits: Default={def_t3_hits}/{len(match_test)}, Best Tuned={best_t3_hits}/{len(match_test)}\n")
+            def_a_t1, def_a_t3, _, _ = evaluate_matching_rows(match_half_a, candidate_ngos_map, params=None)
+            def_b_t1, def_b_t3, _, _ = evaluate_matching_rows(match_half_b, candidate_ngos_map, params=None)
+            def_all_t1, def_all_t3, def_all_h1, def_all_h3 = evaluate_matching_rows(match_pairs, candidate_ngos_map, params=None)
+
+            cand_a_t1, cand_a_t3, _, _ = evaluate_matching_rows(match_half_a, candidate_ngos_map, params=CANDIDATE_MATCH_WEIGHTS)
+            cand_b_t1, cand_b_t3, _, _ = evaluate_matching_rows(match_half_b, candidate_ngos_map, params=CANDIDATE_MATCH_WEIGHTS)
+            cand_all_t1, cand_all_t3, cand_all_h1, cand_all_h3 = evaluate_matching_rows(match_pairs, candidate_ngos_map, params=CANDIDATE_MATCH_WEIGHTS)
+
+            base_a_t1, _ = evaluate_matching_baseline(match_half_a, candidate_ngos_map)
+            base_b_t1, _ = evaluate_matching_baseline(match_half_b, candidate_ngos_map)
+            base_all_t1, base_all_h1 = evaluate_matching_baseline(match_pairs, candidate_ngos_map)
+
+            n_all = len(match_pairs)
+            all_t1_hdr = f"All {n_all} Top-1"
+            all_t3_hdr = f"All {n_all} Top-3"
+            log(f"{'Configuration':<28} {'Half A Top-1':<14} {'Half A Top-3':<14} {'Half B Top-1':<14} {'Half B Top-3':<14} {all_t1_hdr:<14} {all_t3_hdr:<14}")
+            log(f"{'-'*112}")
+            log(f"{'Default Weights':<28} {def_a_t1:<14.4f} {def_a_t3:<14.4f} {def_b_t1:<14.4f} {def_b_t3:<14.4f} {def_all_t1:<14.4f} {def_all_t3:<14.4f}")
+            log(f"{'Candidate Weights':<28} {cand_a_t1:<14.4f} {cand_a_t3:<14.4f} {cand_b_t1:<14.4f} {cand_b_t3:<14.4f} {cand_all_t1:<14.4f} {cand_all_t3:<14.4f}")
+            log(f"{'Baseline (Nearest in Cat.)':<28} {base_a_t1:<14.4f} {'N/A':<14} {base_b_t1:<14.4f} {'N/A':<14} {base_all_t1:<14.4f} {'N/A':<14}")
+            log(f"All {n_all} hits -> Default: {def_all_h1}/{n_all} Top-1, {def_all_h3}/{n_all} Top-3 | "
+                f"Candidate: {cand_all_h1}/{n_all} Top-1, {cand_all_h3}/{n_all} Top-3 | "
+                f"Baseline: {base_all_h1}/{n_all} Top-1\n")
 
         log("==================================================")
-        log("TUNING COMPLETE (ai_engine.py defaults unchanged)")
+        log("2-FOLD TUNING COMPLETE (ai_engine.py defaults unchanged)")
         log("==================================================")
 
         report_path = os.path.join(dataset_dir, 'tuning_report.txt')

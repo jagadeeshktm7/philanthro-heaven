@@ -4,6 +4,7 @@ from core.ai_engine import haversine_km, calculate_priority, check_duplicate, ge
 from core.models import HelpRequest, NGOProfile
 from core.cities import CITIES
 from core.management.commands.evaluate_ai import calculate_binary_metrics, calculate_multiclass_metrics
+from core.management.commands.tune_ai import find_edge_params, compute_effective_ranking_weights
 
 User = get_user_model()
 
@@ -201,3 +202,39 @@ class AIEngineTestCase(TestCase):
         }
         m_score = match_score(req, ngo, params=custom_match_params)
         self.assertAlmostEqual(m_score, 1.0)
+
+    def test_tune_ai_helpers(self):
+        # Test edge detection for priority grid search
+        grid = {
+            'urgency_high': [0.4, 0.5, 0.6],
+            'critical_bonus': [0.0, 0.1, 0.2, 0.3],
+            'critical_threshold': [0.5, 0.6, 0.7, 0.8],
+            'high_threshold': [0.2, 0.3, 0.4, 0.5],
+        }
+        inside_params = {
+            'urgency_high': 0.5,
+            'critical_bonus': 0.2,
+            'critical_threshold': 0.6,
+            'high_threshold': 0.3,
+        }
+        self.assertEqual(find_edge_params(inside_params, grid), [])
+
+        edge_params = {
+            'urgency_high': 0.4,
+            'critical_bonus': 0.3,
+            'critical_threshold': 0.6,
+            'high_threshold': 0.3,
+        }
+        edges = find_edge_params(edge_params, grid)
+        self.assertEqual(len(edges), 2)
+
+        # Test effective ranking weights calculation for candidate matching weights
+        cand_weights = {
+            'category': 0.05,
+            'urgency': 0.15,
+            'proximity': 0.55,
+            'trust': 0.25,
+        }
+        eff = compute_effective_ranking_weights(cand_weights)
+        self.assertAlmostEqual(eff['category'] + eff['proximity'] + eff['trust'], 1.0, places=4)
+        self.assertAlmostEqual(eff['proximity'], round(0.55 / 0.85, 4))
