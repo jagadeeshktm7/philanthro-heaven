@@ -5,6 +5,8 @@ from core.models import HelpRequest, NGOProfile
 from core.cities import CITIES
 from core.management.commands.evaluate_ai import calculate_binary_metrics, calculate_multiclass_metrics
 from core.management.commands.tune_ai import find_edge_params, compute_effective_ranking_weights, PHASE1_DEFAULTS
+from core.management.commands.seed_holdout import pick_urgency_for_tier, make_near_duplicate_text
+from core.management.commands.evaluate_holdout import get_candidate_ngos_for_request
 
 User = get_user_model()
 
@@ -253,3 +255,50 @@ class AIEngineTestCase(TestCase):
         )
         self.assertAlmostEqual(old_score, 0.75)
         self.assertEqual(old_label, "Critical")
+
+    def test_holdout_helpers(self):
+        # Test pick_urgency_for_tier always returns valid urgency choices
+        for tier in ['emergency', 'serious', 'normal']:
+            urg = pick_urgency_for_tier(tier)
+            self.assertIn(urg, ['low', 'medium', 'high'])
+
+        # Test make_near_duplicate_text for all 3 difficulty groups
+        sample_src = {
+            'title': 'Bicycle to reach high school',
+            'description': 'Student Kavitha, age 14, needs Rs 4,500 for a bicycle.',
+            'category': 'Education',
+            'city': 'Chennai',
+            'name': 'Kavitha',
+            'age': 14,
+            'amount': '4,500',
+            'place': 'Gandhi Nagar',
+        }
+        t0, d0 = make_near_duplicate_text(sample_src, 0)
+        t4, d4 = make_near_duplicate_text(sample_src, 4)
+        t8, d8 = make_near_duplicate_text(sample_src, 8)
+        self.assertNotEqual(t0, sample_src['title'])
+        self.assertNotEqual(d4, sample_src['description'])
+        self.assertIn('Kavitha', t8)
+        self.assertIn('Chennai', d8)
+
+        # Test get_candidate_ngos_for_request filters by category and falls back to all
+        ngo_u1 = User.objects.create_user(username='h_ngo1', password='password123', role='ngo', city='Chennai')
+        ngo1 = NGOProfile.objects.create(
+            user=ngo_u1, ngo_name='Food Trust', registration_number='REG-H1',
+            causes='Food', city='Chennai', is_verified=True, rating=4.0
+        )
+        ngo_u2 = User.objects.create_user(username='h_ngo2', password='password123', role='ngo', city='Chennai')
+        ngo2 = NGOProfile.objects.create(
+            user=ngo_u2, ngo_name='Edu Trust', registration_number='REG-H2',
+            causes='Education', city='Chennai', is_verified=True, rating=4.0
+        )
+        req_food = HelpRequest.objects.create(
+            beneficiary=self.beneficiary, title='Food pack', category='Food',
+            description='Need rations', city='Chennai', urgency='low'
+        )
+        req_other = HelpRequest.objects.create(
+            beneficiary=self.beneficiary, title='Cane', category='Other',
+            description='Need walking cane', city='Chennai', urgency='low'
+        )
+        self.assertEqual(get_candidate_ngos_for_request(req_food, [ngo1, ngo2]), [ngo1])
+        self.assertEqual(get_candidate_ngos_for_request(req_other, [ngo1, ngo2]), [ngo1, ngo2])
