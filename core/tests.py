@@ -7,6 +7,7 @@ from core.management.commands.evaluate_ai import calculate_binary_metrics, calcu
 from core.management.commands.tune_ai import find_edge_params, compute_effective_ranking_weights, PHASE1_DEFAULTS
 from core.management.commands.seed_holdout import pick_urgency_for_tier, make_near_duplicate_text
 from core.management.commands.evaluate_holdout import get_candidate_ngos_for_request
+from core.management.commands.label_agreement import calculate_agreement_and_kappa, CLASSES
 
 User = get_user_model()
 
@@ -302,3 +303,25 @@ class AIEngineTestCase(TestCase):
         )
         self.assertEqual(get_candidate_ngos_for_request(req_food, [ngo1, ngo2]), [ngo1])
         self.assertEqual(get_candidate_ngos_for_request(req_other, [ngo1, ngo2]), [ngo1, ngo2])
+
+    def test_label_agreement_kappa_helper(self):
+        # Hand-checked 4-row example:
+        # 3 agreements out of 4 -> 75.0% agreement
+        # Row totals (A): Critical=2, High=1, Normal=1
+        # Col totals (B): Critical=1, High=2, Normal=1
+        # pe = (2/4)*(1/4) + (1/4)*(2/4) + (1/4)*(1/4) = 5/16 = 0.3125
+        # kappa = (0.75 - 0.3125) / (1 - 0.3125) = 0.4375 / 0.6875 = 7/11
+        labels_a = ['Critical', 'High', 'Normal', 'Critical']
+        labels_b = ['Critical', 'High', 'Normal', 'High']
+        total, agree_count, pct_agree, kappa, table = calculate_agreement_and_kappa(
+            labels_a, labels_b, CLASSES
+        )
+        self.assertEqual(total, 4)
+        self.assertEqual(agree_count, 3)
+        self.assertAlmostEqual(pct_agree, 75.0)
+        self.assertAlmostEqual(kappa, 7.0 / 11.0, places=4)
+        self.assertEqual(table, [
+            [1, 1, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+        ])
